@@ -1,0 +1,7 @@
+/target
+*.local.toml
+*.wav
+.env
+
+# Wake-word test clips (from oww-rs, MIT) are needed by the tests
+!crates/jarvis-desktop/tests_data/*.wav

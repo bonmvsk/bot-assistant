@@ -1,0 +1,55 @@
+//! Iron-Man-ish dark theme and a Thai-capable font.
+
+use egui::{Color32, FontData, FontFamily, FontInsert, InsertFontFamily, epaint::text::FontPriority};
+
+pub const CYAN: Color32 = Color32::from_rgb(0x38, 0xd9, 0xff);
+pub const CYAN_DIM: Color32 = Color32::from_rgb(0x12, 0x4e, 0x63);
+pub const AMBER: Color32 = Color32::from_rgb(0xff, 0xb3, 0x3b);
+pub const RED: Color32 = Color32::from_rgb(0xff, 0x55, 0x55);
+pub const GREEN: Color32 = Color32::from_rgb(0x4c, 0xe0, 0x8a);
+pub const BG: Color32 = Color32::from_rgb(0x07, 0x0d, 0x14);
+pub const PANEL: Color32 = Color32::from_rgb(0x0d, 0x17, 0x22);
+
+/// Windows fonts that contain Thai glyphs, in order of preference.
+const THAI_FONTS: &[&str] = &[
+    r"C:\Windows\Fonts\LeelawUI.ttf",
+    r"C:\Windows\Fonts\leelawad.ttf",
+    r"C:\Windows\Fonts\tahoma.ttf",
+];
+
+pub fn install(ctx: &egui::Context) {
+    for path in THAI_FONTS {
+        if let Ok(bytes) = std::fs::read(path) {
+            ctx.add_font(FontInsert {
+                name: "thai".into(),
+                data: FontData::from_owned(bytes),
+                families: vec![
+                    InsertFontFamily {
+                        family: FontFamily::Proportional,
+                        priority: FontPriority::Lowest,
+                    },
+                    InsertFontFamily {
+                        family: FontFamily::Monospace,
+                        priority: FontPriority::Lowest,
+                    },
+                ],
+            });
+            break;
+        }
+    }
+
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = PANEL;
+    visuals.window_fill = PANEL;
+    visuals.extreme_bg_color = BG;
+    visuals.selection.bg_fill = CYAN_DIM;
+    visuals.selection.stroke.color = CYAN;
+    visuals.hyperlink_color = CYAN;
+    visuals.widgets.hovered.bg_stroke.color = CYAN;
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.style_mut_of(egui::Theme::Dark, |s| {
+        s.visuals = visuals;
+        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        s.spacing.button_padding = egui::vec2(10.0, 5.0);
+    });
+}
