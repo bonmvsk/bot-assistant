@@ -57,7 +57,11 @@ fn build_stream(device_name: &str, queue: MicQueue) -> Result<(cpal::Stream, u32
     let device = find_input(device_name)?;
     let supported = device
         .default_input_config()
-        .context("อ่านค่าไมค์ไม่ได้ (ตรวจ Settings → Privacy → Microphone ของ Windows)")?;
+        .context(if cfg!(windows) {
+            "อ่านค่าไมค์ไม่ได้ (ตรวจ Settings → Privacy → Microphone ของ Windows)"
+        } else {
+            "อ่านค่าไมค์ไม่ได้ (ตรวจว่าต่อไมโครโฟนอยู่ และอนุญาตใน System Settings → Privacy & Security → Microphone)"
+        })?;
     let format = supported.sample_format();
     let config = supported.config();
     let ch = (config.channels as usize).max(1);

@@ -39,6 +39,23 @@ pub fn validate(s: &str) -> Result<(), String> {
         .map_err(|e| format!("รูปแบบ hotkey ไม่ถูกต้อง: {e}"))
 }
 
+/// Hotkey as shown to the user: modifier symbols on a Mac, the stored string elsewhere.
+pub fn display(s: &str) -> String {
+    if cfg!(target_os = "macos") { mac_symbols(s) } else { s.to_string() }
+}
+
+fn mac_symbols(s: &str) -> String {
+    s.split('+')
+        .map(|part| match part.trim().to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => "⌃".to_string(),
+            "alt" | "option" => "⌥".to_string(),
+            "shift" => "⇧".to_string(),
+            "cmd" | "command" | "super" | "meta" => "⌘".to_string(),
+            _ => part.trim().to_string(),
+        })
+        .collect()
+}
+
 impl HotkeyState {
     /// Must run on the GUI (main) thread.
     pub fn init(&mut self, cmd: UnboundedSender<AppCommand>, hotkey: &str) {
@@ -126,5 +143,11 @@ mod tests {
         assert!(validate("Ctrl+Alt+J").is_ok());
         assert!(validate("").is_ok());
         assert!(validate("Ctrl+Nope").is_err());
+    }
+
+    #[test]
+    fn mac_symbols_replace_modifiers_only() {
+        assert_eq!(mac_symbols("Ctrl+Alt+J"), "⌃⌥J");
+        assert_eq!(mac_symbols("Cmd+Shift+F5"), "⌘⇧F5");
     }
 }

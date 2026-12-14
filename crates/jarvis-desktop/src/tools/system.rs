@@ -93,6 +93,31 @@ fn shell_open(target: &str) -> Result<()> {
     Ok(())
 }
 
+// ponytail: non-Windows stubs so the app builds and runs elsewhere; these tools just
+// report an error. Swap for osascript / `open` if macOS becomes a real target.
+#[cfg(not(windows))]
+mod volume {
+    use anyhow::{Result, bail};
+
+    pub fn get() -> Result<(u32, bool)> {
+        bail!("ปรับเสียงได้เฉพาะบน Windows")
+    }
+
+    pub fn set(_level: Option<u32>, _mute: Option<bool>) -> Result<()> {
+        bail!("ปรับเสียงได้เฉพาะบน Windows")
+    }
+}
+
+#[cfg(not(windows))]
+fn press_media_key(_action: &str) -> Result<()> {
+    bail!("ควบคุมเพลงได้เฉพาะบน Windows")
+}
+
+#[cfg(not(windows))]
+fn shell_open(_target: &str) -> Result<()> {
+    bail!("เปิดแอปได้เฉพาะบน Windows")
+}
+
 pub fn get_volume() -> Result<Value> {
     let (level, muted) = volume::get()?;
     Ok(json!({"ok": true, "level": level, "muted": muted}))
@@ -188,6 +213,7 @@ mod tests {
         assert!(v["memory_total_gb"].as_f64().unwrap() > 0.0);
     }
 
+    #[cfg(windows)]
     #[test]
     fn get_volume_reads_default_speaker() {
         // Read-only: must not change the user's volume.

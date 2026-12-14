@@ -46,9 +46,14 @@ pub fn install(ctx: &egui::Context) {
     visuals.selection.stroke.color = CYAN;
     visuals.hyperlink_color = CYAN;
     visuals.widgets.hovered.bg_stroke.color = CYAN;
+    // Hints and captions: the default weak grey is unreadable on this background.
+    visuals.weak_text_color = Some(Color32::from_rgb(0x8f, 0xa3, 0xb5));
+    // Outline idle inputs and buttons so a text field on BG still reads as a field.
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(0x24, 0x36, 0x48));
     ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |s| {
         s.visuals = visuals;
+        s.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(11.0));
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(10.0, 5.0);
     });

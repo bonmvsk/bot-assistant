@@ -314,7 +314,7 @@ impl JarvisApp {
                     .color(theme::CYAN),
             );
             ui.add_space(16.0);
-            ui.selectable_value(&mut self.page, Page::Hud, "🛰  หน้าหลัก");
+            ui.selectable_value(&mut self.page, Page::Hud, "หน้าหลัก");
             ui.selectable_value(&mut self.page, Page::Settings, "⚙  ตั้งค่า");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 for (svc, label) in [
@@ -324,15 +324,19 @@ impl JarvisApp {
                     (Service::HomeAssistant, "Home Assistant"),
                     (Service::Gemini, "Gemini"),
                 ] {
-                    let (color, tip) = match self.status.get(&svc) {
-                        Some((true, m)) => (theme::GREEN, m.clone()),
-                        Some((false, m)) => (theme::RED, m.clone()),
-                        None => (egui::Color32::GRAY, "ยังไม่ได้เชื่อมต่อ".to_string()),
+                    // Hollow dot = not connected yet, so grey is never mistaken for "off".
+                    let (dot, color, tip) = match self.status.get(&svc) {
+                        Some((true, m)) => ("●", theme::GREEN, m.clone()),
+                        Some((false, m)) => ("●", theme::RED, m.clone()),
+                        None => ("○", egui::Color32::GRAY, "ยังไม่ได้เชื่อมต่อ".to_string()),
                     };
-                    ui.label(egui::RichText::new(label).small())
-                        .on_hover_text(&tip);
-                    ui.label(egui::RichText::new("●").color(color)).on_hover_text(tip);
-                    ui.add_space(6.0);
+                    let mut text = egui::RichText::new(label);
+                    if color == theme::RED {
+                        text = text.color(color);
+                    }
+                    ui.label(text).on_hover_text(&tip);
+                    ui.label(egui::RichText::new(dot).color(color)).on_hover_text(tip);
+                    ui.add_space(8.0);
                 }
             });
         });

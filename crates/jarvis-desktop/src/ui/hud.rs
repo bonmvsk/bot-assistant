@@ -1,15 +1,16 @@
 //! Main screen: arc-reactor orb, transcript, and command input.
 
 use super::{ChatItem, JarvisApp, theme};
-use crate::messages::{AppCommand, Role};
+use crate::messages::{AppCommand, Role, Service};
 use egui::{Align, Color32, Layout, RichText, Stroke, pos2, vec2};
 use jarvis_core::AssistantState;
 
-pub fn show(app: &mut JarvisApp, ui: &mut egui::Ui) {
-    egui::Panel::bottom("command_bar")
-        .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(10)))
-        .show(ui, |ui| command_bar(app, ui));
+/// Fill of the one button that is the next step right now.
+const PRIMARY: Color32 = Color32::from_rgb(0x12, 0x3a, 0x48);
 
+pub fn show(app: &mut JarvisApp, ui: &mut egui::Ui) {
+    // Orb panel first so it takes the full height; the command bar then sits under
+    // the chat column only.
     egui::Panel::left("orb_panel")
         .exact_size(300.0)
         .resizable(false)
@@ -17,6 +18,11 @@ pub fn show(app: &mut JarvisApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             orb(app, ui);
         });
+
+    egui::Panel::bottom("command_bar")
+        // PANEL, not BG: the text field is filled with BG and would vanish on it.
+        .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(10)))
+        .show(ui, |ui| command_bar(app, ui));
 
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(12)))
@@ -96,15 +102,29 @@ fn orb(app: &mut JarvisApp, ui: &mut egui::Ui) {
         };
         ui.label(RichText::new(label).size(18.0).color(color));
         ui.add_space(8.0);
-        listen_controls(app, ui);
-        ui.add_space(8.0);
         let connected = !matches!(app.state, AssistantState::Offline | AssistantState::Error);
+        let mic_err = app
+            .status
+            .get(&Service::Microphone)
+            .filter(|(ok, _)| !ok)
+            .map(|(_, m)| m.clone());
+        // Offline: connecting is the next step, so that button leads.
+        if !connected {
+            let connect = egui::Button::new(RichText::new("เชื่อมต่อ").size(16.0)).fill(PRIMARY);
+            if ui.add_sized([200.0, 38.0], connect).clicked() {
+                app.send(AppCommand::Connect);
+            }
+            ui.add_space(8.0);
+        }
+        listen_controls(app, ui, connected, mic_err.is_none());
+        if let Some(e) = &mic_err {
+            ui.label(RichText::new(e).small().color(theme::RED));
+        }
         if connected {
+            ui.add_space(8.0);
             if ui.button("⏹  ตัดการเชื่อมต่อ").clicked() {
                 app.send(AppCommand::Disconnect);
             }
-        } else if ui.button("🔌  เชื่อมต่อ").clicked() {
-            app.send(AppCommand::Connect);
         }
         ui.add_space(12.0);
         ui.label(
@@ -116,10 +136,17 @@ fn orb(app: &mut JarvisApp, ui: &mut egui::Ui) {
             .weak(),
         );
         ui.add_space(10.0);
-        mic_meter(ui, app.levels.mic_raw(), app.levels.mic_clean());
+        // One meter here: what the assistant actually hears (after echo/noise processing).
+        ui.horizontal(|ui| {
+            level_bar(ui, "ไมค์", app.levels.mic_clean(), theme::CYAN);
+            if ui.small_button("⚙").on_hover_text("ตั้งค่าไมค์").clicked() {
+                app.page = super::Page::Settings;
+                app.settings_tab = super::settings::Tab::Audio;
+            }
+        });
         ui.add_space(6.0);
         let w = &app.saved_cfg.wake;
-        if w.enabled && !app.listening {
+        if w.enabled && !app.listening && mic_err.is_none() {
             let word = crate::wake::KEYWORDS
                 .iter()
                 .find(|(k, _)| *k == w.keyword)
@@ -130,7 +157,10 @@ fn orb(app: &mut JarvisApp, ui: &mut egui::Ui) {
         let hk = app.saved_cfg.general.hotkey.trim();
         if !hk.is_empty() {
             ui.label(
-                RichText::new(format!("{hk}: แตะ = เริ่ม/หยุดฟัง, กดค้าง = กดค้างเพื่อพูด"))
+                RichText::new(format!(
+                    "{}: แตะ = เริ่ม/หยุดฟัง, กดค้าง = กดค้างเพื่อพูด",
+                    super::hotkey::display(hk)
+                ))
                     .small()
                     .weak(),
             );
@@ -201,69 +231,85 @@ fn bubble(ui: &mut egui::Ui, role: Role, text: &str, name: &str) {
 
 fn command_bar(app: &mut JarvisApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
-        let w = ui.available_width() - 210.0;
-        let resp = ui.add_sized(
-            [w.max(200.0), 32.0],
-            egui::TextEdit::singleline(&mut app.input)
-                .hint_text("พิมพ์คำสั่ง เช่น ปิดไฟทั้งบ้านยกเว้นห้องนอน แล้วตั้งแอร์ 26")
+        let w = ui.available_width() - 118.0;
+        // Enter sends; Shift+Enter is the newline key.
+        let newline = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
+        let resp = ui.add(
+            egui::TextEdit::multiline(&mut app.input)
+                .desired_rows(3)
+                .desired_width(w.max(200.0))
+                .return_key(newline)
+                .hint_text("พิมพ์คำสั่ง เช่น ปิดไฟทั้งบ้านยกเว้นห้องนอน แล้วตั้งแอร์ 26\nEnter = ส่ง · Shift+Enter = ขึ้นบรรทัดใหม่")
                 .font(egui::TextStyle::Body),
         );
-        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if enter || ui.add_sized([80.0, 32.0], egui::Button::new("ส่ง ➤")).clicked() {
-            app.submit_input();
-            resp.request_focus();
-        }
-        if ui
-            .add_sized([110.0, 32.0], egui::Button::new("🔇 หยุดพูด"))
-            .clicked()
-        {
-            app.send(AppCommand::StopSpeaking);
-        }
+        let enter = resp.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+        ui.vertical(|ui| {
+            if enter || ui.add_sized([110.0, 32.0], egui::Button::new("ส่ง ➤")).clicked() {
+                app.submit_input();
+                resp.request_focus();
+            }
+            let speaking = app.levels.playing() || matches!(app.state, AssistantState::Speaking);
+            if ui
+                .add_enabled_ui(speaking, |ui| ui.add_sized([110.0, 32.0], egui::Button::new("หยุดพูด")))
+                .inner
+                .clicked()
+            {
+                app.send(AppCommand::StopSpeaking);
+            }
+        });
     });
 }
 
 /// Two bars: microphone level before and after echo/noise processing.
 pub fn mic_meter(ui: &mut egui::Ui, raw: f32, clean: f32) {
-    use crate::audio::levels::dbfs;
-    let bar = |ui: &mut egui::Ui, label: &str, v: f32, color: Color32| {
-        let db = dbfs(v);
-        let frac = ((db + 70.0) / 70.0).clamp(0.0, 1.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(label).small().weak());
-            ui.add(
-                egui::ProgressBar::new(frac)
-                    .desired_width(170.0)
-                    .desired_height(8.0)
-                    .fill(color)
-                    .text(RichText::new(format!("{db:.0} dB")).small()),
-            );
-        });
-    };
-    bar(ui, "ไมค์ดิบ ", raw, Color32::from_rgb(0x80, 0x90, 0xa0));
-    bar(ui, "หลังกรอง", clean, theme::CYAN);
+    ui.horizontal(|ui| level_bar(ui, "ไมค์ดิบ ", raw, Color32::from_rgb(0x80, 0x90, 0xa0)));
+    ui.horizontal(|ui| level_bar(ui, "หลังกรอง", clean, theme::CYAN));
+}
+
+/// Label, level bar and dB readout, laid out inline in the caller's row.
+fn level_bar(ui: &mut egui::Ui, label: &str, v: f32, color: Color32) {
+    let db = crate::audio::levels::dbfs(v);
+    let frac = ((db + 70.0) / 70.0).clamp(0.0, 1.0);
+    ui.label(RichText::new(label).small().weak());
+    // Painted by hand: ProgressBar's track is the same colour as the HUD background.
+    let (rect, _) = ui.allocate_exact_size(vec2(130.0, 8.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(0x1c, 0x2a, 0x38));
+    let mut filled = rect;
+    filled.set_width(rect.width() * frac);
+    ui.painter().rect_filled(filled, 4.0, color);
+    // -100 is the dbfs() floor: no signal at all (mic closed or missing).
+    let text = if db <= -99.5 { "—".to_string() } else { format!("{db:.0} dB") };
+    ui.label(RichText::new(text).small().weak());
 }
 
 /// "Listen" toggle and a hold-to-talk button.
-fn listen_controls(app: &mut JarvisApp, ui: &mut egui::Ui) {
-    let (text, fill) = if app.listening {
-        ("🔴  หยุดฟัง", Color32::from_rgb(0x5a, 0x1d, 0x22))
+/// `primary`: the toggle is the main action (connected). `mic_ok`: false greys both
+/// buttons out, except that an already-open mic can still be stopped.
+fn listen_controls(app: &mut JarvisApp, ui: &mut egui::Ui, primary: bool, mic_ok: bool) {
+    let mut toggle = if app.listening {
+        egui::Button::new(RichText::new("⏹  หยุดฟัง").size(16.0)).fill(Color32::from_rgb(0x5a, 0x1d, 0x22))
     } else {
-        ("🎙  เริ่มฟัง", Color32::from_rgb(0x12, 0x3a, 0x48))
+        egui::Button::new(RichText::new("เริ่มฟัง").size(16.0))
     };
-    let toggle = ui.add_sized(
-        [200.0, 38.0],
-        egui::Button::new(RichText::new(text).size(16.0)).fill(fill),
-    );
+    if primary && !app.listening {
+        toggle = toggle.fill(PRIMARY);
+    }
+    let height = if primary || app.listening { 38.0 } else { 30.0 };
+    let ptt_label = if app.ptt_down { "กำลังพูด… (ปล่อยเพื่อส่ง)" } else { "กดค้างเพื่อพูด" };
+    let (toggle, ptt) = ui
+        .add_enabled_ui(mic_ok || app.listening, |ui| {
+            (
+                ui.add_sized([200.0, height], toggle),
+                ui.add_sized([200.0, 30.0], egui::Button::new(ptt_label).sense(egui::Sense::drag())),
+            )
+        })
+        .inner;
     if toggle.clicked() {
         let on = !app.listening;
         app.listening = on;
         app.send(AppCommand::SetListening(on));
     }
-    let ptt = ui.add_sized(
-        [200.0, 30.0],
-        egui::Button::new(if app.ptt_down { "🗣  กำลังพูด… (ปล่อยเพื่อส่ง)" } else { "✋  กดค้างเพื่อพูด" })
-            .sense(egui::Sense::drag()),
-    );
     let down = ptt.is_pointer_button_down_on();
     if down && !app.ptt_down {
         app.ptt_down = true;

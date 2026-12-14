@@ -127,8 +127,10 @@ fn general(app: &mut JarvisApp, ui: &mut Ui) {
     let g = &mut app.draft_cfg.general;
     egui::Grid::new("general").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
         ui.label("ชื่อผู้ช่วย");
-        ui.text_edit_singleline(&mut g.assistant_name)
-            .on_hover_text("ใช้แทนตัวเองและแสดงบนหน้าจอ (คำปลุกจะตั้งแยกในแท็บ Wake word)");
+        ui.vertical(|ui| {
+            ui.text_edit_singleline(&mut g.assistant_name);
+            ui.label(RichText::new("ใช้แทนตัวเองและแสดงบนหน้าจอ (คำปลุกตั้งแยกในแท็บคำปลุก)").small().weak());
+        });
         ui.end_row();
         ui.label("เรียกผู้ใช้ว่า");
         ui.text_edit_singleline(&mut g.user_title);
