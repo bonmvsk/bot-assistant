@@ -1,6 +1,7 @@
 //! Background orchestrator: owns the settings, the speaker and the live session,
 //! and answers commands from the GUI.
 
+pub mod home_monitor;
 pub mod mic_pump;
 pub mod session;
 
@@ -35,6 +36,12 @@ pub struct Backend {
     mcp: Option<(String, Arc<crate::tools::mcp::McpHub>)>,
     /// Signals the orchestrator that the session task ended.
     ended_tx: mpsc::UnboundedSender<()>,
+    /// Background Home Assistant watcher (HUD telemetry + alerts) and what it learned.
+    monitor: Option<tokio::task::JoinHandle<()>>,
+    shared: Arc<home_monitor::Shared>,
+    /// Timers/reminders; outlive sessions.
+    timers: crate::tools::timers::TimerHub,
+    notice_tx: mpsc::UnboundedSender<crate::tools::timers::Notice>,
 }
 
 impl Backend {
@@ -47,6 +54,8 @@ impl Backend {
     ) {
         let (ended_tx, mut ended_rx) = mpsc::unbounded_channel();
         let (wake_tx, mut wake_rx) = mpsc::unbounded_channel::<f32>();
+        let (notice_tx, mut notice_rx) = mpsc::unbounded_channel();
+        let timers = crate::tools::timers::TimerHub::new(notice_tx.clone(), emit.clone());
         let mut me = Self {
             cfg,
             secrets,
@@ -59,9 +68,14 @@ impl Backend {
             wake_tx,
             mcp: None,
             ended_tx,
+            monitor: None,
+            shared: Arc::default(),
+            timers,
+            notice_tx,
         };
         me.start_audio().await;
         me.start_wake();
+        me.start_monitor();
         loop {
             tokio::select! {
                 cmd = commands.recv() => match cmd {
@@ -72,6 +86,7 @@ impl Backend {
                     me.session = None;
                 }
                 Some(score) = wake_rx.recv() => me.on_wake(score).await,
+                Some(notice) = notice_rx.recv() => me.on_notice(notice).await,
             }
         }
     }
@@ -173,6 +188,7 @@ impl Backend {
                     if audio_changed || wake_changed {
                         self.start_wake();
                     }
+                    self.start_monitor();
                 }
                 (self.emit)(AppEvent::SettingsSaved(res));
             }
@@ -280,6 +296,51 @@ impl Backend {
                 role: Role::Error,
                 text: format!("{e:#}"),
             }),
+        }
+    }
+
+    /// (Re)start the background Home Assistant watcher with the current settings.
+    fn start_monitor(&mut self) {
+        if let Some(m) = self.monitor.take() {
+            m.abort();
+        }
+        *self.shared.energy.lock().unwrap() = None;
+        if self.cfg.home_assistant.enabled && !self.secrets.ha_token.trim().is_empty() {
+            self.monitor = Some(home_monitor::spawn(
+                Arc::new(self.cfg.clone()),
+                self.secrets.ha_token.clone(),
+                self.emit.clone(),
+                self.shared.clone(),
+                self.notice_tx.clone(),
+            ));
+        }
+    }
+
+    /// The app has something to tell the user unprompted: a timer is due or the house
+    /// needs attention. Shown on screen; spoken through a session when allowed.
+    async fn on_notice(&mut self, notice: crate::tools::timers::Notice) {
+        use crate::tools::timers::Notice;
+        let (text, speak) = match &notice {
+            Notice::Timer(label) => (format!("ครบเวลาแล้ว: {label}"), true),
+            Notice::Alert(text) => (text.clone(), self.cfg.alerts.speak),
+        };
+        tracing::info!("notice (speak={speak}): {text}");
+        (self.emit)(AppEvent::Alert(text.clone()));
+        if let Some(p) = self.player() {
+            p.play_wake_chime();
+        }
+        if !speak || self.secrets.gemini_api_key.trim().is_empty() {
+            return;
+        }
+        if self.session.as_ref().is_none_or(|s| s.is_closed()) {
+            self.start_session().await;
+        }
+        if let Some(s) = &self.session {
+            let say = match &notice {
+                Notice::Timer(label) => format!("ตัวจับเวลา \"{label}\" ครบเวลาแล้ว บอกผู้ใช้สั้นๆ"),
+                Notice::Alert(t) => format!("{t} บอกผู้ใช้สั้นๆ"),
+            };
+            let _ = s.send(SessionInput::Notice(say)).await;
         }
     }
 
@@ -433,6 +494,8 @@ impl Backend {
         let player = self.player();
         let ended = self.ended_tx.clone();
         let levels = self.levels.clone();
+        let known_energy = self.shared.energy.lock().unwrap().clone();
+        let timers = self.timers.clone();
         tokio::spawn(async move {
             // Learn the house first so the model knows every room and device.
             let mut home = None;
@@ -482,7 +545,26 @@ impl Backend {
                 system_prompt.chars().count(),
                 system_prompt.chars().count() / 2
             );
-            let tools = Arc::new(ToolRegistry::new(cfg.clone(), ha_client, area_of, mcp));
+            // Whole-house meters + tariff, taken from the user's dashboard when possible.
+            let energy = match (&ha_client, known_energy) {
+                // Already found by the background monitor: no extra round trips.
+                (Some(_), Some(known)) => Some(known),
+                (Some(c), None) => {
+                    let e = crate::tools::energy::EnergySetup::discover(c, &cfg.home_assistant.main_energy_entity).await;
+                    match &e {
+                        Some(s) => tracing::info!(
+                            "energy setup from {}: {} power meters, {} energy meters, {} tiers",
+                            s.source, s.power.len(), s.month.len(), s.tiers.len()
+                        ),
+                        None => tracing::info!("energy setup: none found"),
+                    }
+                    e
+                }
+                (None, _) => None,
+            };
+            let tools = Arc::new(
+                ToolRegistry::new(cfg.clone(), ha_client, area_of, mcp).with_energy(energy).with_timers(timers),
+            );
             let params = SessionParams {
                 cfg,
                 levels,
@@ -531,4 +613,114 @@ async fn test_ha(url: &str, token: &str) -> Result<(String, Vec<HaEntityRow>), S
         ),
         rows,
     ))
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Real end-to-end check with the saved settings (Gemini + Home Assistant), typed
+    /// instead of spoken: `cargo test -p jarvis-desktop live_voice_features -- --ignored --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_voice_features() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let cfg = config_store::load_config();
+        let secrets = config_store::load_secrets(&cfg);
+        if secrets.gemini_api_key.trim().is_empty() || secrets.ha_token.trim().is_empty() {
+            println!("no saved keys; skipped");
+            return;
+        }
+        let cfg = Arc::new(cfg);
+        let log: Arc<Mutex<Vec<String>>> = Arc::default();
+        let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let emit: Emit = {
+            let (log, turns) = (log.clone(), turns.clone());
+            Arc::new(move |e: AppEvent| match e {
+                AppEvent::Transcript { role, text } => log.lock().unwrap().push(format!("{role:?}: {text}")),
+                AppEvent::Tool(c) if c.ok.is_some() => {
+                    let r: String = c.result.chars().take(260).collect();
+                    log.lock().unwrap().push(format!("TOOL {} {} ok={:?} -> {r}", c.name, c.summary, c.ok));
+                }
+                AppEvent::Timers(t) => log.lock().unwrap().push(format!("TIMERS {}", t.len())),
+                AppEvent::TurnComplete => {
+                    turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                _ => {}
+            })
+        };
+        let ha = HaClient::new(&cfg.home_assistant.url, &secrets.ha_token).unwrap();
+        let (snap, areas) = ha.snapshot().await.unwrap();
+        let home = snap.filtered(&cfg.home_assistant);
+        let energy = crate::tools::energy::EnergySetup::discover(&ha, "").await;
+        let (ntx, mut nrx) = mpsc::unbounded_channel();
+        let timers = crate::tools::timers::TimerHub::new(ntx, emit.clone());
+        let tools = Arc::new(ToolRegistry::new(cfg.clone(), Some(ha), areas, None).with_energy(energy).with_timers(timers));
+        let now = chrono::Local::now().format("%Y-%m-%d %H:%M (%A)").to_string();
+        let params = SessionParams {
+            cfg: cfg.clone(),
+            levels: Arc::new(Levels::default()),
+            api_key: secrets.gemini_api_key.clone(),
+            system_prompt: build_system_prompt(&cfg, Some(&home), &now),
+            tools,
+        };
+        let (tx, rx) = mpsc::channel(16);
+        let task = tokio::spawn(session::run(params, rx, None, emit.clone()));
+        // An answer is complete when the assistant has spoken since the question and
+        // nothing new has arrived for 3 s.
+        let wait_turn = |_n: usize| {
+            let log = log.clone();
+            async move {
+                let start = log.lock().unwrap().len();
+                let mut last = (start, std::time::Instant::now());
+                for _ in 0..600 {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    let (len, spoke) = {
+                        let l = log.lock().unwrap();
+                        (l.len(), l[start..].iter().any(|x| x.starts_with("Assistant")))
+                    };
+                    if len != last.0 {
+                        last = (len, std::time::Instant::now());
+                    } else if spoke && last.1.elapsed().as_secs() >= 3 {
+                        return;
+                    }
+                }
+            }
+        };
+        let mut done = 0;
+        for q in [
+            "รอบบิลนี้ค่าไฟประมาณเท่าไหร่ แล้วสิ้นรอบจะประมาณเท่าไหร่",
+            "ตอนนี้บ้านใช้ไฟเท่าไหร่ อะไรกินไฟอยู่",
+            "อีก 5 วินาทีเตือนฉันว่าทดสอบระบบ",
+        ] {
+            log.lock().unwrap().push(format!("---- ASK: {q}"));
+            tx.send(SessionInput::Text(q.into())).await.unwrap();
+            done += 1;
+            wait_turn(done).await;
+        }
+        // The timer fires by itself and the app has the assistant announce it.
+        if let Ok(Some(crate::tools::timers::Notice::Timer(label))) =
+            tokio::time::timeout(std::time::Duration::from_secs(15), nrx.recv()).await
+        {
+            log.lock().unwrap().push(format!("---- TIMER FIRED: {label}"));
+            tx.send(SessionInput::Notice(format!("ตัวจับเวลา \"{label}\" ครบเวลาแล้ว บอกผู้ใช้สั้นๆ"))).await.unwrap();
+            wait_turn(done + 1).await;
+        } else {
+            log.lock().unwrap().push("---- TIMER DID NOT FIRE".into());
+        }
+        let _ = tx.send(SessionInput::Close).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), task).await;
+        // Join the streamed chunks of each answer into one line.
+        let mut out: Vec<String> = Vec::new();
+        for l in log.lock().unwrap().iter() {
+            match (out.last_mut(), l.strip_prefix("Assistant: ")) {
+                (Some(prev), Some(more)) if prev.starts_with("Assistant: ") => prev.push_str(more),
+                _ => out.push(l.clone()),
+            }
+        }
+        for l in out {
+            println!("{l}");
+        }
+    }
 }

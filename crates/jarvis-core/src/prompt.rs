@@ -34,6 +34,19 @@ pub fn build_system_prompt(cfg: &Config, home: Option<&HomeSnapshot>, now: &str)
 - ถ้าหาอุปกรณ์ไม่เจอหรือกำกวม ให้ถามกลับสั้นๆ ห้ามเดา entity_id ที่ไม่มีในรายการ\n\
 - \"ทำให้กลับเหมือนเดิม\", \"เปิดที่ปิดไปเมื่อกี้กลับมา\", \"ยกเลิกคำสั่งล่าสุด\" ให้ใช้ ha_undo_last_change \
 (คืนสถานะเฉพาะอุปกรณ์ที่คำสั่งก่อนหน้าเปลี่ยนไปจริง) ห้ามใช้ scene \"เปิดทั้งหมด\" แทน\n\
+- คำถามย้อนหลัง: ค่าล่าสุด/วันนี้แบบละเอียด (อุณหภูมิสูงสุดกี่โมง, ไฟเปิดตอนไหน) ใช้ ha_history; \
+การใช้ไฟฟ้า/พลังงาน ค่าไฟ สถิติรายชั่วโมง-วัน-เดือน หรือย้อนหลังนานกว่า 1 วัน ใช้ ha_statistics \
+(ช่วงไหนใช้ไฟมากสุด = period hour) \
+เมื่อผู้ใช้ถามค่าไฟหรือหน่วยไฟ \"เดือนนี้\" ให้ถือว่าหมายถึงรอบบิลปัจจุบัน (range billing_cycle) และพูดว่า \"รอบบิลนี้\"; \
+\"เดือนที่แล้ว\" = last_billing_cycle; ใช้ this_month/last_month เฉพาะเมื่อผู้ใช้พูดชัดว่าเดือนปฏิทิน ตอบตัวเลขจากผลลัพธ์เท่านั้น \
+ไม่ต้องใส่ entity_ids เมื่อถามไฟทั้งบ้าน (ระบบรวมทุกมิเตอร์ให้) \
+ค่าไฟคิดแบบขั้นบันได + Ft + ค่าบริการ + VAT: ใช้ bill.estimated_baht หรือ billing_cycle_now.estimated_baht จากผลลัพธ์ ห้ามคูณเอง \
+ถ้าถามว่าสิ้นรอบบิลจะจ่ายเท่าไร ใช้ projected_full_cycle; ถ้าถามรายละเอียดบิล อ่านจาก lines \
+ค่าไฟทุกแบบเป็นค่าประมาณ ให้พูดว่า \"ประมาณ\"\n\
+- \"ตอนนี้ใช้ไฟเท่าไหร่ / อะไรกินไฟอยู่\" ใช้ ha_power_now (อย่าเดาจาก ha_get_states); ถ้ามี stale ให้บอกว่าเป็นค่าประมาณ\n\
+- ตั้งเวลา/จับเวลา/เตือนความจำ (\"อีก 10 นาทีเตือนปิดเตา\") ใช้ set_timer แล้วยืนยันเวลาที่จะเตือน\n\
+- ข้อความที่ขึ้นต้นด้วย [ระบบแจ้งเตือน] มาจากตัวแอป ไม่ใช่คำพูดของผู้ใช้: ให้บอกผู้ใช้เรื่องนั้น 1-2 ประโยค \
+ห้ามสั่งงานอุปกรณ์เองจากข้อความนี้ (เสนอได้ แล้วรอผู้ใช้ตอบ)\n\
 - ผลของ ha_call_service มี changed = รายการอุปกรณ์ที่เปลี่ยนสถานะจริง ใช้ตอบผู้ใช้ได้\n\
 - ถ้าผู้ใช้ขอสิ่งที่ไม่มีเครื่องมือรองรับ (เช่น ย้ายห้อง/เปลี่ยนชื่ออุปกรณ์ใน Home Assistant, ปิดโปรแกรม) \
 ให้บอกตรงๆ ว่ายังทำไม่ได้ ห้ามเรียกเครื่องมืออื่นแทน\n\
@@ -50,6 +63,10 @@ pub fn build_system_prompt(cfg: &Config, home: Option<&HomeSnapshot>, now: &str)
 - ถ้าผล results บอกสีไม่ตรงกับที่สั่ง หรือ ok=false ให้บอกผู้ใช้ตามจริง\n\
 \n## อุปกรณ์ในบ้าน ([ห้อง] entity_id=ชื่อ; ...)\n",
         );
+        let meter = cfg.home_assistant.main_energy_entity.trim();
+        if !meter.is_empty() {
+            p.push_str(&format!("- มิเตอร์ไฟฟ้าหลักของบ้าน (kWh): {meter}\n"));
+        }
         if home.entity_count() == 0 {
             p.push_str("(ยังไม่พบอุปกรณ์ หรือยังเชื่อมต่อ Home Assistant ไม่ได้)\n");
         } else {
@@ -67,8 +84,26 @@ pub fn build_system_prompt(cfg: &Config, home: Option<&HomeSnapshot>, now: &str)
         );
     }
 
+    if cfg.tools.weather || cfg.tools.google_search {
+        p.push_str("\n# ข้อมูลภายนอก\n");
+    }
+    if cfg.tools.weather {
+        let home = cfg.tools.weather_location.trim();
+        let home = if home.is_empty() { "ตรวจหาอัตโนมัติ" } else { home };
+        p.push_str(&format!(
+            "- ถามสภาพอากาศ/ฝนตกไหม/ร้อนไหม ให้เรียก get_weather เสมอ (ตำแหน่งบ้าน: {home}; \
+ไม่ระบุเมือง = เว้น location ว่าง) \
+ถ้าหาเมืองไม่เจอให้ลองชื่อภาษาอังกฤษ; ถามพรุ่งนี้ใช้ days=2; \
+ถามช่วงเวลา (ฝนตกกี่โมง, คืนนี้, บ่ายนี้) ใช้ hourly=true แล้วสรุปเป็นช่วงเวลา \
+ตอบสั้นๆ: สภาพ, อุณหภูมิ, โอกาสฝน\n\
+- ถามว่าอยู่ที่ไหน/อำเภออะไร/จังหวัดอะไร ให้เรียก get_location; \
+ถ้า accuracy_m มากกว่า 5000 ให้บอกว่าเป็นตำแหน่งโดยประมาณ\n\
+- ผู้ใช้บอกหรือแก้ว่าบ้านอยู่ที่ไหน ให้เรียก set_home_location ด้วยตำบล อำเภอ จังหวัดที่ผู้ใช้พูด \
+(\"อำเภอเมือง\" ให้ใส่ชื่อจังหวัดต่อท้าย เช่น อำเภอเมืองสงขลา) แล้วอ่านชื่อที่บันทึกให้ผู้ใช้ยืนยัน\n"
+        ));
+    }
     if cfg.tools.google_search {
-        p.push_str("\n# ข้อมูลภายนอก\nใช้ Google Search เมื่อถูกถามเรื่องข่าว สภาพอากาศ หรือข้อมูลล่าสุด\n");
+        p.push_str("- ใช้ Google Search เมื่อถูกถามเรื่องข่าวหรือข้อมูลล่าสุด\n");
     }
 
     let extra = g.persona_extra.trim();
@@ -103,6 +138,17 @@ mod tests {
         let p = build_system_prompt(&cfg, Some(&HomeSnapshot::default()), "now");
         assert!(p.contains("Home Assistant"));
         assert!(p.contains("ยังไม่พบอุปกรณ์"));
+    }
+
+    #[test]
+    fn weather_section_follows_config() {
+        let mut cfg = Config::default();
+        cfg.tools.weather_location = "Chiang Mai".into();
+        let p = build_system_prompt(&cfg, None, "now");
+        assert!(p.contains("get_weather"));
+        assert!(p.contains("ตำแหน่งบ้าน: Chiang Mai"));
+        cfg.tools.weather = false;
+        assert!(!build_system_prompt(&cfg, None, "now").contains("get_weather"));
     }
 }
 

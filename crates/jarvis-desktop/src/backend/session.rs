@@ -15,6 +15,9 @@ use tokio_tungstenite::tungstenite::Message;
 
 pub enum SessionInput {
     Text(String),
+    /// Something the app itself wants said (timer due, house alert). Unlike `Text`
+    /// it is not a user turn, so it can never satisfy a confirmation.
+    Notice(String),
     /// 16 kHz mono PCM from the microphone.
     Audio(Vec<i16>),
     /// The mic stopped (button released / timeout): lets the server finish the turn.
@@ -264,6 +267,19 @@ pub async fn run(
                         break Err(e.into());
                     }
                 }
+                Some(SessionInput::Notice(text)) => {
+                    tracing::info!("notice: {text}");
+                    turn = TurnTrack { notice: true, ..Default::default() };
+                    params.levels.set_busy(true);
+                    emit(AppEvent::State(AssistantState::Thinking));
+                    let msg = ClientMessage::ClientContent(ClientContent {
+                        turns: vec![Content::user_text(format!("[ระบบแจ้งเตือน] {text}"))],
+                        turn_complete: true,
+                    });
+                    if let Err(e) = sink.send(Message::text(msg.to_json())).await {
+                        break Err(e.into());
+                    }
+                }
                 Some(SessionInput::Audio(samples)) => {
                     let msg = ClientMessage::RealtimeInput(RealtimeInput {
                         audio: Some(Blob::from_pcm16(&samples, INPUT_SAMPLE_RATE)),
@@ -363,6 +379,9 @@ pub async fn run(
 struct TurnTrack {
     tools_called: bool,
     nudged: bool,
+    /// This turn answers a notice from the app (timer due, alert), not the user:
+    /// "the timer is done" is not a claimed action.
+    notice: bool,
 }
 
 /// Returns true when the model claimed to have done something without calling a tool.
@@ -435,6 +454,7 @@ fn handle_server_message(
                 tracing::info!("assistant: {}", said.trim());
                 if !turn.tools_called
                     && !turn.nudged
+                    && !turn.notice
                     && jarvis_core::prompt::claims_action_done(said)
                 {
                     turn.nudged = true;

@@ -1,5 +1,6 @@
 //! The eframe application: HUD, settings and first-run wizard.
 
+mod fx;
 mod hotkey;
 mod hud;
 mod settings;
@@ -77,7 +78,15 @@ pub struct JarvisApp {
     /// When the wake word was last heard (for a short HUD flash).
     pub(crate) woke_at: Option<std::time::Instant>,
     ptt_down: bool,
+    /// Mic button pressed at, and whether we were already listening then.
+    mic_press: Option<(std::time::Instant, bool)>,
     hotkey: hotkey::HotkeyState,
+    /// Live house telemetry from the background monitor, and when it arrived.
+    pub(crate) home: Option<crate::messages::HomeSnapshot>,
+    pub(crate) home_at: Option<std::time::Instant>,
+    pub(crate) timers: Vec<crate::messages::TimerRow>,
+    /// Unprompted notices: (text, (received, "HH:MM")).
+    pub(crate) alerts: Vec<(String, (std::time::Instant, String))>,
     audio_test_running: bool,
     /// Cached device names for the audio tab (inputs, outputs).
     devices: Option<(Vec<String>, Vec<String>)>,
@@ -109,11 +118,7 @@ impl JarvisApp {
             wizard_step,
             state: AssistantState::Offline,
             status,
-            chat: vec![ChatItem::Message {
-                role: Role::Info,
-                text: "พิมพ์คำสั่งด้านล่าง เช่น \"เปิดไฟห้องนอน\" หรือ \"มีไฟดวงไหนเปิดอยู่บ้าง\"".into(),
-                open: false,
-            }],
+            chat: Vec::new(),
             input: String::new(),
             show_gemini_key: false,
             show_ha_token: false,
@@ -133,10 +138,49 @@ impl JarvisApp {
             listening: false,
             woke_at: None,
             ptt_down: false,
+            mic_press: None,
             hotkey,
+            home: None,
+            home_at: None,
+            timers: Vec::new(),
+            alerts: Vec::new(),
             audio_test_running: false,
             devices: None,
         }
+    }
+
+    /// Design preview (debug builds): `JARVIS_PREVIEW=chat` fills the HUD with a sample
+    /// conversation, a timer and an alert; `JARVIS_PREVIEW=settings` opens the Home
+    /// Assistant settings. Lets every screen be captured without speaking.
+    #[cfg(debug_assertions)]
+    pub fn apply_preview(&mut self) {
+        let Ok(mode) = std::env::var("JARVIS_PREVIEW") else { return };
+        if mode == "settings" {
+            self.page = Page::Settings;
+            self.settings_tab = settings::Tab::HomeAssistant;
+            return;
+        }
+        let msg = |role, text: &str| ChatItem::Message { role, text: text.into(), open: false };
+        let tool = |name: &str, summary: &str, ok| {
+            ChatItem::Tool(ToolCard { call_id: name.into(), name: name.into(), summary: summary.into(), ok, result: "{\"ok\":true}".into() })
+        };
+        self.chat = vec![
+            msg(Role::User, "รอบบิลนี้ค่าไฟประมาณเท่าไหร่ แล้วสิ้นรอบจะประมาณเท่าไหร่"),
+            tool("ha_statistics", "{\"period\":\"month\",\"range\":\"billing_cycle\"}", Some(true)),
+            msg(Role::Assistant, "ยอดค่าไฟฟ้ารอบบิลนี้อยู่ที่ประมาณ 2,217 บาทค่ะ และคาดว่าเมื่อสิ้นรอบบิลจะอยู่ที่ประมาณ 3,046 บาทค่ะ"),
+            msg(Role::User, "ปิดไฟหน้าบ้านทั้งหมด แล้วอีก 10 นาทีเตือนปิดเตา"),
+            tool("ha_call_service", "switch.turn_off → ไฟหน้าบ้าน 4 ดวง", Some(true)),
+            tool("set_timer", "{\"label\":\"ปิดเตา\",\"minutes\":10}", Some(true)),
+            msg(Role::Assistant, "ปิดไฟหน้าบ้านครบทั้ง 4 ดวงแล้วค่ะ และจะเตือนเรื่องปิดเตาในอีก 10 นาทีค่ะ"),
+            msg(Role::User, "ตอนนี้บ้านใช้ไฟเท่าไหร่"),
+            tool("ha_power_now", "{}", None),
+        ];
+        self.timers = vec![("ปิดเตา".into(), chrono::Local::now() + chrono::Duration::seconds(583))];
+        self.alerts.push((
+            "ตอนนี้บ้านใช้ไฟ 4.8 กิโลวัตต์ สูงกว่าที่ตั้งไว้ 4.5 กิโลวัตต์ (แอร์ห้องนั่งเล่น 1750 วัตต์)".into(),
+            (std::time::Instant::now(), chrono::Local::now().format("%H:%M").to_string()),
+        ));
+        self.state = AssistantState::Working;
     }
 
     fn send(&self, c: AppCommand) {
@@ -163,6 +207,19 @@ impl JarvisApp {
         while let Ok(ev) = self.events.try_recv() {
             match ev {
                 AppEvent::State(s) => self.state = s,
+                AppEvent::Home(h) => {
+                    self.home = Some(*h);
+                    self.home_at = Some(std::time::Instant::now());
+                }
+                AppEvent::Timers(t) => self.timers = t,
+                AppEvent::Alert(text) => {
+                    let at = (std::time::Instant::now(), chrono::Local::now().format("%H:%M").to_string());
+                    self.alerts.push((text, at));
+                    if self.alerts.len() > 4 {
+                        self.alerts.remove(0);
+                    }
+                    self.page = Page::Hud;
+                }
                 AppEvent::Transcript { role, text } => self.push_text(role, &text),
                 AppEvent::Woke => self.woke_at = Some(std::time::Instant::now()),
                 AppEvent::Listening(on) => {
@@ -307,38 +364,74 @@ impl eframe::App for JarvisApp {
 impl JarvisApp {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            // Brand mark: a small reactor ring next to the name.
+            let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 20.0), egui::Sense::hover());
+            ui.painter().circle_stroke(r.center(), 7.5, egui::Stroke::new(1.5, theme::CYAN));
+            ui.painter().circle_filled(r.center(), 3.0, theme::CYAN);
             ui.label(
                 egui::RichText::new(self.saved_cfg.general.assistant_name.to_uppercase())
-                    .size(20.0)
+                    .size(19.0)
                     .strong()
                     .color(theme::CYAN),
             );
             ui.add_space(16.0);
             ui.selectable_value(&mut self.page, Page::Hud, "หน้าหลัก");
-            ui.selectable_value(&mut self.page, Page::Settings, "⚙  ตั้งค่า");
+            ui.selectable_value(&mut self.page, Page::Settings, "ตั้งค่า");
+            // Healthy services are not shown at all; only problems surface, as one chip
+            // that leads to settings.
+            let problems: Vec<String> = [
+                (Service::Gemini, "โมเดลเสียง"),
+                (Service::HomeAssistant, "Home Assistant"),
+                (Service::Microphone, "ไมค์"),
+                (Service::Speaker, "ลำโพง"),
+                (Service::Mcp, "MCP"),
+            ]
+            .iter()
+            .filter_map(|(svc, label)| match self.status.get(svc) {
+                Some((false, m)) => Some(format!("{label}: {m}")),
+                _ => None,
+            })
+            .collect();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for (svc, label) in [
-                    (Service::Mcp, "MCP"),
-                    (Service::Microphone, "ไมค์"),
-                    (Service::Speaker, "ลำโพง"),
-                    (Service::HomeAssistant, "Home Assistant"),
-                    (Service::Gemini, "Gemini"),
-                ] {
-                    // Hollow dot = not connected yet, so grey is never mistaken for "off".
-                    let (dot, color, tip) = match self.status.get(&svc) {
-                        Some((true, m)) => ("●", theme::GREEN, m.clone()),
-                        Some((false, m)) => ("●", theme::RED, m.clone()),
-                        None => ("○", egui::Color32::GRAY, "ยังไม่ได้เชื่อมต่อ".to_string()),
-                    };
-                    let mut text = egui::RichText::new(label);
-                    if color == theme::RED {
-                        text = text.color(color);
+                let now = chrono::Local::now();
+                ui.label(egui::RichText::new(now.format("%H:%M").to_string()).size(17.0).monospace().color(theme::CYAN));
+                ui.label(egui::RichText::new(thai_date(now.date_naive())).small().color(theme::DIM));
+                ui.add_space(8.0);
+                if !problems.is_empty() {
+                    let chip = egui::Button::new(
+                        egui::RichText::new(format!("⚠ ต้องตรวจสอบ {} รายการ", problems.len()))
+                            .color(theme::AMBER),
+                    )
+                    .fill(egui::Color32::from_rgb(0x2a, 0x22, 0x10));
+                    if ui.add(chip).on_hover_text(problems.join("\n")).clicked() {
+                        self.page = Page::Settings;
                     }
-                    ui.label(text).on_hover_text(&tip);
-                    ui.label(egui::RichText::new(dot).color(color)).on_hover_text(tip);
-                    ui.add_space(8.0);
                 }
             });
         });
+    }
+}
+
+/// "พฤ. 17 ธ.ค. 2569"
+fn thai_date(d: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    const DAYS: [&str; 7] = ["จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส.", "อา."];
+    const MONTHS: [&str; 12] =
+        ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+    format!(
+        "{} {} {} {}",
+        DAYS[d.weekday().num_days_from_monday() as usize],
+        d.day(),
+        MONTHS[d.month0() as usize],
+        d.year() + 543
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn thai_date_uses_buddhist_year() {
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        assert_eq!(super::thai_date(d), "พฤ. 17 ธ.ค. 2569");
     }
 }

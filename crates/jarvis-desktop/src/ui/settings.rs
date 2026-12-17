@@ -344,6 +344,50 @@ fn home_assistant(app: &mut JarvisApp, ui: &mut Ui) {
     });
 
     ui.add_space(16.0);
+    ui.label(RichText::new("ค่าไฟฟ้า").strong());
+    ui.horizontal(|ui| {
+        ui.label("อัตราค่าไฟ");
+        ui.add(egui::DragValue::new(&mut ha.electricity_rate).speed(0.05).range(0.0..=20.0).suffix(" บาท/หน่วย"))
+            .on_hover_text("ใช้ประมาณค่าไฟ: รวมค่า Ft และ VAT โดยเฉลี่ยของบิลคุณ (ค่าไฟจริง ÷ จำนวนหน่วย)");
+        ui.label("รอบบิลเริ่มวันที่");
+        ui.add(egui::DragValue::new(&mut ha.billing_day).range(1..=28))
+            .on_hover_text("วันที่การไฟฟ้าเริ่มนับรอบบิลใหม่ (1 = ตามเดือนปฏิทิน)");
+        ui.label("มิเตอร์หลัก");
+        ui.add(
+            egui::TextEdit::singleline(&mut ha.main_energy_entity)
+                .hint_text("sensor.…_energy (เว้นว่าง = หาเอง)")
+                .desired_width(260.0),
+        );
+    });
+
+    ui.label(
+        RichText::new("ถ้า Home Assistant มีเซนเซอร์อัตราค่าไฟ (เช่น MEA Thailand Grid Tariffs) ค่าไฟจะคิดแบบขั้นบันได + Ft + ค่าบริการ + VAT ให้เอง · อัตราคงที่ด้านบนใช้เมื่อไม่มีเซนเซอร์เหล่านั้น")
+            .small()
+            .weak(),
+    );
+
+    ui.add_space(16.0);
+    let alerts_heading = ui.label(RichText::new("แจ้งเตือนเองโดยไม่ต้องถาม").strong());
+    // Design preview: bring this section into view for a capture.
+    #[cfg(debug_assertions)]
+    if std::env::var("JARVIS_PREVIEW").is_ok_and(|m| m == "settings") {
+        alerts_heading.scroll_to_me(Some(egui::Align::Center));
+    }
+    let _ = &alerts_heading;
+    let al = &mut app.draft_cfg.alerts;
+    ui.horizontal(|ui| {
+        ui.label("ใช้ไฟเกิน");
+        ui.add(egui::DragValue::new(&mut al.power_watts).speed(50).range(0..=20000).suffix(" วัตต์"))
+            .on_hover_text("เตือนเมื่อทั้งบ้านใช้ไฟเกินค่านี้ต่อเนื่อง 1 นาที (0 = ไม่เตือน)");
+        ui.label("ค่าไฟคาดการณ์เกิน");
+        ui.add(egui::DragValue::new(&mut al.bill_baht).speed(50).range(0..=50000).suffix(" บาท/รอบบิล"))
+            .on_hover_text("เตือนวันละครั้งเมื่อค่าไฟที่คาดว่าจะจ่ายสิ้นรอบบิลเกินงบนี้ (0 = ไม่เตือน)");
+        ui.checkbox(&mut al.speak, "พูดแจ้งด้วยเสียง")
+            .on_hover_text("ปิดไว้ = แสดงบนหน้าจอพร้อมเสียงเตือนสั้นๆ · ตัวจับเวลาจะพูดแจ้งเสมอ");
+    });
+    let ha = &mut app.draft_cfg.home_assistant;
+
+    ui.add_space(16.0);
     ui.label(RichText::new("หลอดที่ใช้ไฟจากสวิตช์ (ไฟเลี้ยง)").strong());
     ui.label(
         RichText::new(
@@ -449,6 +493,29 @@ fn tools(app: &mut JarvisApp, ui: &mut Ui) {
         &mut t.system_tools,
         "เครื่องมือคอมพิวเตอร์: วัน/เวลา, ข้อมูลเครื่อง, ปรับเสียงเครื่อง, คุมเพลง, เปิดแอปในรายการ",
     );
+    ui.checkbox(&mut t.weather, "พยากรณ์อากาศ (Open-Meteo ฟรี ไม่ต้องใช้ key)");
+    if t.weather {
+        ui.horizontal(|ui| {
+            ui.label("ตำแหน่งบ้าน");
+            ui.add(
+                egui::TextEdit::singleline(&mut t.weather_location)
+                    .hint_text("เว้นว่าง = อัตโนมัติ")
+                    .desired_width(220.0),
+            );
+        });
+        ui.checkbox(
+            &mut t.weather_device_location,
+            "ถ้า Home Assistant ไม่มีพิกัด ใช้ตำแหน่งของเครื่องนี้ (Windows Location)",
+        );
+        ui.label(
+            RichText::new(
+                "ถามอากาศโดยไม่ระบุเมือง: ใช้ชื่อในช่องนี้ก่อน ถ้าว่างใช้พิกัดบ้านใน Home Assistant \
+แล้วจึงใช้ตำแหน่งเครื่อง · ข้อมูลอากาศ: Open-Meteo.com (CC BY 4.0) · ตำแหน่ง: GeoNames",
+            )
+            .small()
+            .weak(),
+        );
+    }
 
     ui.add_space(14.0);
     ui.label(RichText::new("แอปที่อนุญาตให้เปิด").strong());
@@ -949,18 +1016,36 @@ fn wake(app: &mut JarvisApp, ui: &mut Ui) {
         ui.end_row();
         ui.label("คำปลุก");
         egui::ComboBox::from_id_salt("wake_kw")
-            .selected_text(
-                crate::wake::KEYWORDS
-                    .iter()
-                    .find(|(k, _)| *k == w.keyword)
-                    .map(|(_, l)| *l)
-                    .unwrap_or("Hey Jarvis"),
-            )
+            .selected_text(crate::wake::keyword_label(&w.keyword))
             .show_ui(ui, |ui| {
                 for (k, l) in crate::wake::KEYWORDS {
                     ui.selectable_value(&mut w.keyword, k.to_string(), *l);
                 }
+                let custom = crate::wake::custom_keywords();
+                if !custom.is_empty() {
+                    ui.separator();
+                    for (k, l) in custom {
+                        ui.selectable_value(&mut w.keyword, k, format!("🎓 {l}"));
+                    }
+                }
             });
+        ui.end_row();
+        ui.label("");
+        ui.horizontal(|ui| {
+            if ui
+                .small_button("📂 โฟลเดอร์โมเดลที่เทรนเอง")
+                .on_hover_text("วางไฟล์ .onnx จาก notebook ของ openWakeWord ที่นี่ ชื่อไฟล์ = คำปลุก เช่น hey_my_home.onnx")
+                .clicked()
+            {
+                let dir = crate::wake::wakeword_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                #[cfg(windows)]
+                let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                #[cfg(target_os = "macos")]
+                let _ = std::process::Command::new("open").arg(&dir).spawn();
+            }
+            ui.label(RichText::new("วาง .onnx แล้วเปิดรายการคำปลุกใหม่").small().weak());
+        });
         ui.end_row();
         ui.label("ความไว");
         ui.add(egui::Slider::new(&mut w.threshold, 0.2..=0.9).fixed_decimals(2))

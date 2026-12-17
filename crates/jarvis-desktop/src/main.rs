@@ -77,7 +77,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("J.A.R.V.I.S.")
-            .with_inner_size([1000.0, 700.0])
+            .with_inner_size([1320.0, 800.0])
             .with_min_inner_size([720.0, 480.0]),
         ..Default::default()
     };
@@ -87,9 +87,11 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             ui::theme::install(&cc.egui_ctx);
             *ctx_slot.lock().unwrap() = Some(cc.egui_ctx.clone());
-            Ok(Box::new(ui::JarvisApp::new(
-                config, secrets, levels, cmd_tx, evt_rx,
-            )))
+            #[allow(unused_mut)]
+            let mut app = ui::JarvisApp::new(config, secrets, levels, cmd_tx, evt_rx);
+            #[cfg(debug_assertions)]
+            app.apply_preview();
+            Ok(Box::new(app))
         }),
     );
     runtime.shutdown_background();

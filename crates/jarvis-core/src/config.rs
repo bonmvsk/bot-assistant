@@ -39,6 +39,7 @@ pub struct Config {
     pub tools: Tools,
     pub audio: Audio,
     pub wake: Wake,
+    pub alerts: Alerts,
     pub mcp: Vec<McpServer>,
     /// Set once the first-run wizard is finished.
     pub setup_done: bool,
@@ -53,6 +54,7 @@ impl Default for Config {
             tools: Tools::default(),
             audio: Audio::default(),
             wake: Wake::default(),
+            alerts: Alerts::default(),
             mcp: Vec::new(),
             setup_done: false,
         }
@@ -132,6 +134,12 @@ pub struct HomeAssistant {
     /// Turning such a bulb off cuts power at the switch (true) or only turns the bulb
     /// off and keeps it powered (false: next on/colour change is ~1 s instead of ~7 s).
     pub power_off_at_switch: bool,
+    /// Electricity price in baht per kWh (unit), used to estimate bills.
+    pub electricity_rate: f64,
+    /// Energy sensor (kWh, total) of the whole-house meter; empty = let the model find it.
+    pub main_energy_entity: String,
+    /// Day of month the electricity billing cycle starts (1 = calendar month).
+    pub billing_day: u32,
 }
 
 impl Default for HomeAssistant {
@@ -145,6 +153,9 @@ impl Default for HomeAssistant {
             aliases: BTreeMap::new(),
             power_sources: BTreeMap::new(),
             power_off_at_switch: true,
+            electricity_rate: 4.5,
+            main_energy_entity: String::new(),
+            billing_day: 1,
         }
     }
 }
@@ -159,11 +170,40 @@ impl HomeAssistant {
     }
 }
 
+/// Things the assistant brings up by itself (the Nest Mini never does).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Alerts {
+    /// Warn when the whole house draws more than this many watts (0 = off).
+    pub power_watts: u32,
+    /// Warn when the projected bill of this billing cycle passes this many baht (0 = off).
+    pub bill_baht: u32,
+    /// Say alerts aloud (otherwise they only show on screen). Timers are always spoken.
+    pub speak: bool,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self {
+            power_watts: 4500,
+            bill_baht: 0,
+            speak: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Tools {
     pub google_search: bool,
     pub system_tools: bool,
+    /// Weather via Open-Meteo (free, no key).
+    pub weather: bool,
+    /// Place name that overrides auto-detection, e.g. "Bangkok". Empty = use Home
+    /// Assistant's home coordinates, then this computer's position.
+    pub weather_location: String,
+    /// Fall back to the Windows Location service when Home Assistant has no position.
+    pub weather_device_location: bool,
     /// Apps the assistant may open: spoken name -> exe / URL / ms-settings: URI.
     /// Only these can be launched; the model never passes a path itself.
     pub apps: BTreeMap<String, String>,
@@ -185,6 +225,9 @@ impl Default for Tools {
         Self {
             google_search: true,
             system_tools: true,
+            weather: true,
+            weather_location: String::new(),
+            weather_device_location: true,
             apps,
         }
     }
@@ -236,7 +279,8 @@ impl Default for Audio {
 #[serde(default)]
 pub struct Wake {
     pub enabled: bool,
-    /// Bundled openWakeWord model: "hey_jarvis", "alexa", "hey_mycroft".
+    /// Bundled openWakeWord model: "hey_jarvis", "alexa", "hey_mycroft";
+    /// or "file:<name>" for a user-trained `<data dir>/wakewords/<name>.onnx`.
     pub keyword: String,
     /// Detection score needed (0..1). Lower = wakes more easily, more false wakes.
     pub threshold: f32,

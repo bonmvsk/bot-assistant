@@ -9,6 +9,13 @@ pub const RED: Color32 = Color32::from_rgb(0xff, 0x55, 0x55);
 pub const GREEN: Color32 = Color32::from_rgb(0x4c, 0xe0, 0x8a);
 pub const BG: Color32 = Color32::from_rgb(0x07, 0x0d, 0x14);
 pub const PANEL: Color32 = Color32::from_rgb(0x0d, 0x17, 0x22);
+/// Telemetry cards on the HUD.
+pub const CARD: Color32 = Color32::from_rgb(0x09, 0x12, 0x1b);
+/// Hairlines, unlit segments.
+pub const LINE: Color32 = Color32::from_rgb(0x1d, 0x33, 0x46);
+/// Captions and units.
+pub const DIM: Color32 = Color32::from_rgb(0x7f, 0x96, 0xab);
+pub const VIOLET: Color32 = Color32::from_rgb(0xb0, 0x8c, 0xff);
 
 /// Windows fonts that contain Thai glyphs, in order of preference.
 const THAI_FONTS: &[&str] = &[

@@ -9,6 +9,7 @@ pub mod mcp_schema;
 pub mod home;
 pub mod power;
 pub mod prompt;
+pub mod tariff;
 
 /// What the assistant is doing right now; drives the HUD orb.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
