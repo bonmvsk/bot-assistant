@@ -199,6 +199,14 @@ pub struct Tools {
     pub system_tools: bool,
     /// Weather via Open-Meteo (free, no key).
     pub weather: bool,
+    /// Thai fuel prices, gold prices and news headlines (free sources, no key).
+    pub daily_info: bool,
+    /// `web_search` tool: looks things up through a second Live model that has Google
+    /// Search (for keys whose main model has no search quota). Used when
+    /// `google_search` is off.
+    pub web_search: bool,
+    /// Live model used by `web_search` (empty = the 2.5 native-audio model).
+    pub web_search_model: String,
     /// Place name that overrides auto-detection, e.g. "Bangkok". Empty = use Home
     /// Assistant's home coordinates, then this computer's position.
     pub weather_location: String,
@@ -226,6 +234,9 @@ impl Default for Tools {
             google_search: true,
             system_tools: true,
             weather: true,
+            daily_info: true,
+            web_search: true,
+            web_search_model: String::new(),
             weather_location: String::new(),
             weather_device_location: true,
             apps,

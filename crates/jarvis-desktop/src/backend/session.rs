@@ -192,7 +192,7 @@ pub async fn run(
     // the whole session as "exceeded your current quota". Retry once without search.
     let first = match first {
         Err(e) if uses_search && format!("{e:#}").contains("exceeded your current quota") => {
-            tracing::warn!("quota error with google_search enabled; retrying without it");
+            tracing::warn!("google_search rejected ({e:#}); retrying without it");
             let without: Vec<_> = tools
                 .into_iter()
                 .filter(|t| t.google_search.is_none())
@@ -491,6 +491,7 @@ fn handle_server_message(
                         summary: ToolRegistry::summarize(&call.name, &call.args),
                         ok: None,
                         result: String::new(),
+                        data: None,
                     };
                     emit(AppEvent::Tool(card.clone()));
                     tracing::info!("tool call {} {}", call.name, call.args);
@@ -500,6 +501,7 @@ fn handle_server_message(
                     emit(AppEvent::Tool(ToolCard {
                         ok: Some(ok),
                         result: describe_result(&response),
+                        data: crate::ui::cards::has_card(&call.name).then(|| response.clone()),
                         ..card
                     }));
                     FunctionResponse {

@@ -559,6 +559,10 @@ fn tool_title(name: &str) -> String {
         "list_timers" => "ดูตัวจับเวลา",
         "cancel_timer" => "ยกเลิกตัวจับเวลา",
         "get_weather" => "ดูพยากรณ์อากาศ",
+        "get_oil_prices" => "ดูราคาน้ำมัน",
+        "get_gold_price" => "ดูราคาทอง",
+        "get_news" => "ดึงข่าวล่าสุด",
+        "web_search" => "ค้นหาบนเว็บ",
         "get_location" => "หาตำแหน่งปัจจุบัน",
         "get_time" => "ดูเวลา",
         "get_system_info" => "ตรวจสถานะคอมพิวเตอร์",
@@ -620,6 +624,9 @@ fn tool_chip(ui: &mut egui::Ui, card: &ToolCard) {
 const STARTERS: &[&str] = &[
     "ตอนนี้บ้านใช้ไฟเท่าไหร่ อะไรกินไฟอยู่",
     "รอบบิลนี้ค่าไฟประมาณเท่าไหร่",
+    "วันนี้ราคาน้ำมันกับราคาทองเท่าไหร่",
+    "มีข่าวอะไรน่าสนใจบ้าง",
+    "พรุ่งนี้ฝนจะตกไหม",
     "มีไฟดวงไหนเปิดอยู่บ้าง",
     "วันนี้ห้องนั่งเล่นร้อนสุดกี่องศา กี่โมง",
 ];
@@ -660,7 +667,12 @@ fn transcript(app: &mut JarvisApp, ui: &mut egui::Ui) {
             for item in &app.chat {
                 match item {
                     ChatItem::Message { role, text, .. } => bubble(ui, *role, text, &name),
-                    ChatItem::Tool(card) => tool_chip(ui, card),
+                    ChatItem::Tool(card) => {
+                        tool_chip(ui, card);
+                        if let (Some(true), Some(data)) = (card.ok, &card.data) {
+                            super::cards::show(ui, &card.name, data);
+                        }
+                    }
                 }
             }
         });

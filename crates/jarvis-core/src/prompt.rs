@@ -84,7 +84,7 @@ pub fn build_system_prompt(cfg: &Config, home: Option<&HomeSnapshot>, now: &str)
         );
     }
 
-    if cfg.tools.weather || cfg.tools.google_search {
+    if cfg.tools.weather || cfg.tools.google_search || cfg.tools.daily_info || cfg.tools.web_search {
         p.push_str("\n# ข้อมูลภายนอก\n");
     }
     if cfg.tools.weather {
@@ -102,8 +102,28 @@ pub fn build_system_prompt(cfg: &Config, home: Option<&HomeSnapshot>, now: &str)
 (\"อำเภอเมือง\" ให้ใส่ชื่อจังหวัดต่อท้าย เช่น อำเภอเมืองสงขลา) แล้วอ่านชื่อที่บันทึกให้ผู้ใช้ยืนยัน\n"
         ));
     }
+    if cfg.tools.daily_info {
+        p.push_str(
+            "- ราคาน้ำมัน ใช้ get_oil_prices; ราคาทอง ใช้ get_gold_price; ข่าว/พาดหัวข่าว ใช้ get_news \
+(ถามข่าวเรื่องใด ใส่ query เช่น \"เศรษฐกิจ\", \"น้ำท่วม\")\n\
+- ผลของเครื่องมืออากาศ ราคาน้ำมัน ราคาทอง และข่าว จะแสดงเป็นการ์ดบนหน้าจอให้ผู้ใช้อ่านเองแล้ว: \
+พูดสรุปสั้นๆ 1-2 ประโยคเฉพาะสิ่งที่ถูกถาม (เช่น ดีเซลวันนี้กี่บาท, ทองแท่งขายออกเท่าไร, ข่าวเด่น 2-3 เรื่อง) \
+ไม่ต้องอ่านทั้งตาราง และบอกได้ว่า \"รายละเอียดอยู่บนหน้าจอ\"\n",
+        );
+    }
+    if cfg.tools.web_search && !cfg.tools.google_search {
+        p.push_str(
+            "- ข้อมูลล่าสุดที่เครื่องมืออื่นไม่มี (ผลบอล ราคาหุ้น เหตุการณ์ คนดัง รายละเอียดข่าว สินค้า) \
+ให้เรียก web_search ด้วยคำถามที่ชัดเจนพร้อมบริบท เช่น \"ผลฟุตบอลพรีเมียร์ลีกนัดล่าสุด\"; \
+การค้นใช้เวลาหลายวินาที ให้พูดสั้นๆ ก่อนเรียก เช่น \"ขอค้นสักครู่นะคะ\" \
+แล้วสรุปคำตอบจาก answer เท่านั้น ห้ามเติมข้อมูลเอง; ถ้า grounded=false ให้บอกว่ายังไม่ได้ยืนยันแหล่งที่มา\n",
+        );
+    }
     if cfg.tools.google_search {
-        p.push_str("- ใช้ Google Search เมื่อถูกถามเรื่องข่าวหรือข้อมูลล่าสุด\n");
+        p.push_str(
+            "- ใช้ Google Search เมื่อถูกถามข้อมูลล่าสุดที่เครื่องมืออื่นไม่มี เช่น ผลบอล ราคาหุ้น \
+เหตุการณ์ หรือเพื่ออ่านรายละเอียดข่าวเพิ่มเติม\n",
+        );
     }
 
     let extra = g.persona_extra.trim();
@@ -149,6 +169,9 @@ mod tests {
         assert!(p.contains("ตำแหน่งบ้าน: Chiang Mai"));
         cfg.tools.weather = false;
         assert!(!build_system_prompt(&cfg, None, "now").contains("get_weather"));
+        assert!(build_system_prompt(&cfg, None, "now").contains("get_oil_prices"));
+        cfg.tools.daily_info = false;
+        assert!(!build_system_prompt(&cfg, None, "now").contains("get_oil_prices"));
     }
 }
 

@@ -493,6 +493,20 @@ fn tools(app: &mut JarvisApp, ui: &mut Ui) {
         &mut t.system_tools,
         "เครื่องมือคอมพิวเตอร์: วัน/เวลา, ข้อมูลเครื่อง, ปรับเสียงเครื่อง, คุมเพลง, เปิดแอปในรายการ",
     );
+    ui.checkbox(&mut t.daily_info, "ราคาน้ำมัน ราคาทอง และพาดหัวข่าว (บางจาก, สมาคมค้าทองคำ, Google News ฟรี ไม่ต้องใช้ key)");
+    ui.checkbox(&mut t.web_search, "ค้นเว็บผ่านโมเดลค้นหาแยก (ใช้เมื่อปิด Google Search ของโมเดลหลัก)")
+        .on_hover_text("โมเดลหลักเรียกเครื่องมือ web_search ซึ่งเปิดการเชื่อมต่อสั้นๆ ไปยังโมเดลที่มีโควต้าค้นเว็บ แล้วนำคำตอบกลับมาพูด · ช้ากว่าคำถามอื่น 5-15 วินาที");
+    if t.web_search {
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.label("โมเดลค้นหา");
+            ui.add(
+                egui::TextEdit::singleline(&mut t.web_search_model)
+                    .hint_text(crate::tools::search::DEFAULT_SEARCH_MODEL)
+                    .desired_width(360.0),
+            );
+        });
+    }
     ui.checkbox(&mut t.weather, "พยากรณ์อากาศ (Open-Meteo ฟรี ไม่ต้องใช้ key)");
     if t.weather {
         ui.horizontal(|ui| {

@@ -563,7 +563,10 @@ impl Backend {
                 (None, _) => None,
             };
             let tools = Arc::new(
-                ToolRegistry::new(cfg.clone(), ha_client, area_of, mcp).with_energy(energy).with_timers(timers),
+                ToolRegistry::new(cfg.clone(), ha_client, area_of, mcp)
+                    .with_energy(energy)
+                    .with_timers(timers)
+                    .with_search(&api_key),
             );
             let params = SessionParams {
                 cfg,
@@ -632,6 +635,15 @@ mod live_tests {
             println!("no saved keys; skipped");
             return;
         }
+        let _ = tracing_subscriber::fmt().with_env_filter("warn").try_init();
+        let mut cfg = cfg;
+        if let Ok(m) = std::env::var("JARVIS_LIVE_MODEL") {
+            cfg.voice.model = m;
+        }
+        // JARVIS_LIVE_SEARCH=1 turns Google Search on for this test only.
+        if std::env::var("JARVIS_LIVE_SEARCH").is_ok() {
+            cfg.tools.google_search = true;
+        }
         let cfg = Arc::new(cfg);
         let log: Arc<Mutex<Vec<String>>> = Arc::default();
         let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -639,6 +651,16 @@ mod live_tests {
             let (log, turns) = (log.clone(), turns.clone());
             Arc::new(move |e: AppEvent| match e {
                 AppEvent::Transcript { role, text } => log.lock().unwrap().push(format!("{role:?}: {text}")),
+                AppEvent::Tool(c) if c.ok.is_none() => log.lock().unwrap().push(format!("START {}", c.name)),
+                AppEvent::Tool(c) if c.ok.is_some() && c.data.is_some() => {
+                    let d = c.data.as_ref().unwrap();
+                    let extra = if c.name == "web_search" {
+                        format!(" grounded={} sources={} answer={}", d["grounded"], d["sources"].as_array().map_or(0, Vec::len), d["answer"].as_str().unwrap_or(d["error"].as_str().unwrap_or("")))
+                    } else {
+                        String::new()
+                    };
+                    log.lock().unwrap().push(format!("TOOL {} ok={:?} [card]{extra}", c.name, c.ok));
+                }
                 AppEvent::Tool(c) if c.ok.is_some() => {
                     let r: String = c.result.chars().take(260).collect();
                     log.lock().unwrap().push(format!("TOOL {} {} ok={:?} -> {r}", c.name, c.summary, c.ok));
@@ -656,7 +678,12 @@ mod live_tests {
         let energy = crate::tools::energy::EnergySetup::discover(&ha, "").await;
         let (ntx, mut nrx) = mpsc::unbounded_channel();
         let timers = crate::tools::timers::TimerHub::new(ntx, emit.clone());
-        let tools = Arc::new(ToolRegistry::new(cfg.clone(), Some(ha), areas, None).with_energy(energy).with_timers(timers));
+        let tools = Arc::new(
+            ToolRegistry::new(cfg.clone(), Some(ha), areas, None)
+                .with_energy(energy)
+                .with_timers(timers)
+                .with_search(&secrets.gemini_api_key),
+        );
         let now = chrono::Local::now().format("%Y-%m-%d %H:%M (%A)").to_string();
         let params = SessionParams {
             cfg: cfg.clone(),
@@ -678,7 +705,15 @@ mod live_tests {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     let (len, spoke) = {
                         let l = log.lock().unwrap();
-                        (l.len(), l[start..].iter().any(|x| x.starts_with("Assistant")))
+                        let started = l[start..].iter().filter(|x| x.starts_with("START")).count();
+                        let done = l[start..].iter().filter(|x| x.starts_with("TOOL")).count();
+                        // Done = spoke after the last tool result, nothing still running.
+                        let last_tool = l[start..].iter().rposition(|x| x.starts_with("TOOL"));
+                        let spoke_after = match last_tool {
+                            Some(i) => l[start + i..].iter().any(|x| x.starts_with("Assistant")),
+                            None => l[start..].iter().any(|x| x.starts_with("Assistant")),
+                        };
+                        (l.len(), spoke_after && done >= started)
                     };
                     if len != last.0 {
                         last = (len, std::time::Instant::now());
@@ -689,18 +724,25 @@ mod live_tests {
             }
         };
         let mut done = 0;
-        for q in [
-            "รอบบิลนี้ค่าไฟประมาณเท่าไหร่ แล้วสิ้นรอบจะประมาณเท่าไหร่",
-            "ตอนนี้บ้านใช้ไฟเท่าไหร่ อะไรกินไฟอยู่",
-            "อีก 5 วินาทีเตือนฉันว่าทดสอบระบบ",
-        ] {
+        let questions: Vec<String> = match std::env::var("JARVIS_LIVE_QUESTIONS") {
+            Ok(q) => q.split('|').map(str::to_string).collect(),
+            Err(_) => vec![
+                "รอบบิลนี้ค่าไฟประมาณเท่าไหร่ แล้วสิ้นรอบจะประมาณเท่าไหร่".into(),
+                "ตอนนี้บ้านใช้ไฟเท่าไหร่ อะไรกินไฟอยู่".into(),
+                "อีก 5 วินาทีเตือนฉันว่าทดสอบระบบ".into(),
+            ],
+        };
+        for q in questions.iter().map(String::as_str) {
             log.lock().unwrap().push(format!("---- ASK: {q}"));
             tx.send(SessionInput::Text(q.into())).await.unwrap();
             done += 1;
             wait_turn(done).await;
         }
         // The timer fires by itself and the app has the assistant announce it.
-        if let Ok(Some(crate::tools::timers::Notice::Timer(label))) =
+        let expects_timer = questions.iter().any(|q| q.contains("เตือน"));
+        if !expects_timer {
+            // no timer asked for
+        } else if let Ok(Some(crate::tools::timers::Notice::Timer(label))) =
             tokio::time::timeout(std::time::Duration::from_secs(15), nrx.recv()).await
         {
             log.lock().unwrap().push(format!("---- TIMER FIRED: {label}"));
@@ -721,6 +763,59 @@ mod live_tests {
         }
         for l in out {
             println!("{l}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod live_search_probe {
+    /// Does this API key get Google Search grounding through the plain (non-live)
+    /// generateContent API? `cargo test -p jarvis-desktop live_search_probe -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_search_probe() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let cfg = crate::config_store::load_config();
+        let key = crate::config_store::load_secrets(&cfg).gemini_api_key;
+        let http = reqwest::Client::new();
+        let list: serde_json::Value = http
+            .get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200")
+            .header("x-goog-api-key", &key)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let names: Vec<String> = list["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["supportedGenerationMethods"].as_array().is_some_and(|a| a.iter().any(|x| x == "generateContent")))
+            .filter_map(|m| m["name"].as_str().map(|n| n.trim_start_matches("models/").to_string()))
+            .filter(|n| n.contains("flash") && !n.contains("image") && !n.contains("tts") && !n.contains("audio"))
+            .collect();
+        println!("flash models: {names:?}");
+        let with_search = std::env::var("PROBE_NO_SEARCH").is_err();
+        for model in names.iter().map(String::as_str) {
+            let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
+            let body = serde_json::json!({
+                "contents": [{"parts": [{"text": "ผลฟุตบอลพรีเมียร์ลีกล่าสุด 3 คู่ ตอบสั้นๆ"}]}],
+                "tools": if with_search { serde_json::json!([{"google_search": {}}]) } else { serde_json::json!([]) }
+            });
+            let t = std::time::Instant::now();
+            let r = http.post(&url).header("x-goog-api-key", &key).json(&body).send().await.unwrap();
+            let status = r.status();
+            let v: serde_json::Value = r.json().await.unwrap_or_default();
+            let text = v["candidates"][0]["content"]["parts"][0]["text"].as_str().unwrap_or("");
+            let sources = v["candidates"][0]["groundingMetadata"]["groundingChunks"].as_array().map_or(0, Vec::len);
+            let err = v["error"]["message"].as_str().unwrap_or("");
+            println!(
+                "{model}: HTTP {status} in {} ms, {sources} sources | {} | {}",
+                t.elapsed().as_millis(),
+                text.chars().take(160).collect::<String>().replace('\n', " "),
+                err.chars().take(120).collect::<String>()
+            );
         }
     }
 }

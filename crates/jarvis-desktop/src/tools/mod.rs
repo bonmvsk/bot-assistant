@@ -3,7 +3,9 @@
 pub mod energy;
 pub mod geolocation;
 pub mod home_assistant;
+pub mod info;
 pub mod mcp;
+pub mod search;
 pub mod system;
 pub mod timers;
 pub mod weather;
@@ -36,6 +38,10 @@ pub struct ToolRegistry {
     timers: Option<timers::TimerHub>,
     /// Whole-house meters and tariff, discovered from Home Assistant at session start.
     energy: Option<Arc<energy::EnergySetup>>,
+    /// Web search through a second Live model (see `search.rs`).
+    search: Option<search::WebSearch>,
+    /// Fuel / gold / news client when that tool group is enabled.
+    info: Option<info::InfoClient>,
     /// Open-Meteo client when the weather tool is enabled.
     weather: Option<weather::WeatherClient>,
 }
@@ -85,9 +91,16 @@ impl ToolRegistry {
                     .ok()
             })
             .flatten();
+        let info = cfg
+            .tools
+            .daily_info
+            .then(|| info::InfoClient::new().inspect_err(|e| tracing::warn!("info client: {e:#}")).ok())
+            .flatten();
         Self {
             cfg,
             ha,
+            info,
+            search: None,
             weather,
             energy: None,
             timers: None,
@@ -102,6 +115,15 @@ impl ToolRegistry {
     /// Attach the whole-house energy setup discovered from Home Assistant.
     pub fn with_energy(mut self, setup: Option<energy::EnergySetup>) -> Self {
         self.energy = setup.map(Arc::new);
+        self
+    }
+
+    /// Enable `web_search` (needs the API key; off when the main model searches itself).
+    pub fn with_search(mut self, api_key: &str) -> Self {
+        let t = &self.cfg.tools;
+        if t.web_search && !t.google_search && !api_key.trim().is_empty() {
+            self.search = Some(search::WebSearch::new(api_key, &t.web_search_model));
+        }
         self
     }
 
@@ -197,6 +219,43 @@ impl ToolRegistry {
                     })),
                 });
             }
+        }
+        if self.search.is_some() {
+            decls.push(FunctionDeclaration {
+                name: "web_search".into(),
+                description: "ค้นหาข้อมูลล่าสุดบนเว็บด้วย Google Search (ใช้เวลา 5-15 วินาที): ผลกีฬา ราคาหุ้น เหตุการณ์ \
+ข่าวเชิงลึก ข้อมูลทั่วไปที่ต้องเป็นปัจจุบัน; ได้คำตอบสรุป (answer) และแหล่งอ้างอิง (sources)".into(),
+                parameters: Some(json!({
+                    "type": "OBJECT",
+                    "properties": {
+                        "query": {"type": "STRING", "description": "คำถามที่จะค้น เขียนให้ครบในตัว เช่น ผลฟุตบอลพรีเมียร์ลีกนัดล่าสุด, ราคาหุ้น PTT วันนี้"}
+                    },
+                    "required": ["query"]
+                })),
+            });
+        }
+        if self.info.is_some() {
+            decls.push(FunctionDeclaration {
+                name: "get_oil_prices".into(),
+                description: "ราคาน้ำมันขายปลีกวันนี้และพรุ่งนี้ (บาท/ลิตร ปั๊มบางจาก กทม.) ทุกชนิด: ดีเซล แก๊สโซฮอล์ 91/95 E20 E85 เบนซินพรีเมียม".into(),
+                parameters: None,
+            });
+            decls.push(FunctionDeclaration {
+                name: "get_gold_price".into(),
+                description: "ราคาทองคำ 96.5% ตามประกาศสมาคมค้าทองคำล่าสุด: ทองคำแท่งรับซื้อ/ขายออก, ทองรูปพรรณ, การเปลี่ยนแปลงจากเมื่อวาน".into(),
+                parameters: None,
+            });
+            decls.push(FunctionDeclaration {
+                name: "get_news".into(),
+                description: "พาดหัวข่าวล่าสุดภาษาไทย (Google News) พร้อมชื่อสำนักข่าวและเวลา; ใส่ query เพื่อหาข่าวเรื่องนั้น".into(),
+                parameters: Some(json!({
+                    "type": "OBJECT",
+                    "properties": {
+                        "query": {"type": "STRING", "description": "หัวข้อข่าว เช่น เศรษฐกิจ, ฟุตบอล, ราคาทอง; ว่าง = ข่าวเด่น"},
+                        "limit": {"type": "INTEGER", "description": "จำนวนข่าว 1-8 (ค่าเริ่มต้น 5)"}
+                    }
+                })),
+            });
         }
         if self.weather.is_some() {
             decls.push(FunctionDeclaration {
@@ -363,6 +422,21 @@ impl ToolRegistry {
                 "now": chrono::Local::now().format("%Y-%m-%d %H:%M:%S (%A)").to_string()
             })),
             "get_weather" => self.get_weather(args).await,
+            "web_search" => match &self.search {
+                None => Err(anyhow::anyhow!("การค้นเว็บถูกปิดอยู่")),
+                Some(s) => s.search(args["query"].as_str().unwrap_or("")).await,
+            },
+            "get_oil_prices" | "get_gold_price" | "get_news" => match &self.info {
+                None => Err(anyhow::anyhow!("เครื่องมือข้อมูลประจำวันถูกปิดอยู่")),
+                Some(c) => match name {
+                    "get_oil_prices" => c.oil_prices().await,
+                    "get_gold_price" => c.gold_price().await,
+                    _ => {
+                        let limit = args["limit"].as_u64().unwrap_or(5) as usize;
+                        c.news(args["query"].as_str().unwrap_or(""), limit).await
+                    }
+                },
+            },
             "get_location" => self.get_location().await,
             "set_home_location" => self.set_home_location(args).await,
             "ha_get_states" => self.ha_get_states(args).await,

@@ -1,5 +1,6 @@
 //! The eframe application: HUD, settings and first-run wizard.
 
+pub mod cards;
 mod fx;
 mod hotkey;
 mod hud;
@@ -155,6 +156,37 @@ impl JarvisApp {
     #[cfg(debug_assertions)]
     pub fn apply_preview(&mut self) {
         let Ok(mode) = std::env::var("JARVIS_PREVIEW") else { return };
+        if mode == "cards" {
+            // Sample answers saved by the live_info test (JARVIS_PREVIEW_DIR).
+            let dir = std::env::var("JARVIS_PREVIEW_DIR").unwrap_or_default();
+            let load = |n: &str| std::fs::read_to_string(format!("{dir}/{n}.json")).ok().and_then(|s| serde_json::from_str(&s).ok());
+            let only = std::env::var("JARVIS_PREVIEW_CARDS").unwrap_or_default();
+            let mut chat = Vec::new();
+            for (q, tool, file) in [
+                ("พรุ่งนี้ฝนจะตกไหม", "get_weather", "weather"),
+                ("วันนี้ราคาน้ำมันกับราคาทองเท่าไหร่", "get_oil_prices", "oil"),
+                ("", "get_gold_price", "gold"),
+                ("มีข่าวอะไรน่าสนใจบ้าง", "get_news", "news"),
+                ("ผลบอลพรีเมียร์ลีกนัดล่าสุดเป็นยังไง", "web_search", "search"),
+            ] {
+                if !only.is_empty() && !only.split(',').any(|o| o == file) {
+                    continue;
+                }
+                if !q.is_empty() {
+                    chat.push(ChatItem::Message { role: Role::User, text: q.into(), open: false });
+                }
+                chat.push(ChatItem::Tool(ToolCard {
+                    call_id: tool.into(),
+                    name: tool.into(),
+                    summary: String::new(),
+                    ok: Some(true),
+                    result: String::new(),
+                    data: load(file),
+                }));
+            }
+            self.chat = chat;
+            return;
+        }
         if mode == "settings" {
             self.page = Page::Settings;
             self.settings_tab = settings::Tab::HomeAssistant;
@@ -162,7 +194,7 @@ impl JarvisApp {
         }
         let msg = |role, text: &str| ChatItem::Message { role, text: text.into(), open: false };
         let tool = |name: &str, summary: &str, ok| {
-            ChatItem::Tool(ToolCard { call_id: name.into(), name: name.into(), summary: summary.into(), ok, result: "{\"ok\":true}".into() })
+            ChatItem::Tool(ToolCard { call_id: name.into(), name: name.into(), summary: summary.into(), ok, result: "{\"ok\":true}".into(), data: None })
         };
         self.chat = vec![
             msg(Role::User, "รอบบิลนี้ค่าไฟประมาณเท่าไหร่ แล้วสิ้นรอบจะประมาณเท่าไหร่"),

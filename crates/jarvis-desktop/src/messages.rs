@@ -57,6 +57,8 @@ pub struct ToolCard {
     /// None while running.
     pub ok: Option<bool>,
     pub result: String,
+    /// The full result, kept for tools whose answer is shown as a card.
+    pub data: Option<serde_json::Value>,
 }
 
 /// One entity row for the Home Assistant device browser in settings.
